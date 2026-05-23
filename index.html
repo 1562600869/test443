@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Canvas 粒子系统</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #0a0a0f;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        }
+
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            cursor: crosshair;
+        }
+
+        #ui {
+            position: fixed;
+            top: 16px;
+            right: 16px;
+            color: #fff;
+            font-size: 14px;
+            text-align: right;
+            z-index: 10;
+            user-select: none;
+        }
+
+        #stats {
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(8px);
+            padding: 10px 14px;
+            border-radius: 8px;
+            margin-bottom: 12px;
+            line-height: 1.6;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        #stats div {
+            display: flex;
+            justify-content: space-between;
+            gap: 20px;
+        }
+
+        #stats .label {
+            color: #888;
+        }
+
+        #stats .value {
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            color: #4ade80;
+        }
+
+        #modes {
+            display: flex;
+            gap: 8px;
+            justify-content: flex-end;
+            flex-wrap: wrap;
+        }
+
+        .mode-btn {
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            color: #ccc;
+            padding: 8px 14px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 13px;
+            transition: all 0.2s ease;
+            font-family: inherit;
+        }
+
+        .mode-btn:hover {
+            background: rgba(255, 255, 255, 0.1);
+            border-color: rgba(255, 255, 255, 0.3);
+            color: #fff;
+        }
+
+        .mode-btn.active {
+            background: linear-gradient(135deg, #6366f1, #8b5cf6);
+            border-color: transparent;
+            color: #fff;
+            box-shadow: 0 4px 12px rgba(99, 102, 241, 0.4);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    <div id="ui">
+        <div id="stats">
+            <div>
+                <span class="label">粒子数</span>
+                <span class="value" id="particleCount">0</span>
+            </div>
+            <div>
+                <span class="label">FPS</span>
+                <span class="value" id="fps">0</span>
+            </div>
+        </div>
+        <div id="modes">
+            <button class="mode-btn active" data-mode="explode">爆炸</button>
+            <button class="mode-btn" data-mode="fountain">喷泉</button>
+            <button class="mode-btn" data-mode="spiral">螺旋</button>
+        </div>
+    </div>
+
+    <script>
+    (function() {
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const particleCountEl = document.getElementById('particleCount');
+        const fpsEl = document.getElementById('fps');
+
+        let width, height;
+        let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        let particles = [];
+        let particlePool = [];
+        const POOL_SIZE = 2000;
+
+        let currentMode = 'explode';
+        let isDragging = false;
+        let mouseX = 0;
+        let mouseY = 0;
+        let spiralAngle = 0;
+
+        let lastTime = performance.now();
+        let frameCount = 0;
+        let fps = 0;
+        let fpsTimer = 0;
+
+        const config = {
+            gravity: 0.15,
+            friction: 0.98,
+            minLife: 60,
+            maxLife: 120,
+            minSize: 2,
+            maxSize: 6,
+            explode: {
+                count: 80,
+                minSpeed: 3,
+                maxSpeed: 10
+            },
+            fountain: {
+                count: 3,
+                minSpeed: 6,
+                maxSpeed: 9,
+                angle: -Math.PI / 2,
+                spread: 0.4
+            },
+            spiral: {
+                count: 2,
+                minSpeed: 3,
+                maxSpeed: 5,
+                rotationSpeed: 0.15
+            }
+        };
+
+        function resize() {
+            dpr = Math.min(window.devicePixelRatio || 1, 2);
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width * dpr;
+            canvas.height = height * dpr;
+            canvas.style.width = width + 'px';
+            canvas.style.height = height + 'px';
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+
+        class Particle {
+            constructor() {
+                this.reset();
+            }
+
+            reset(x, y, vx, vy, life, size, hue) {
+                this.x = x;
+                this.y = y;
+                this.vx = vx;
+                this.vy = vy;
+                this.life = life;
+                this.maxLife = life;
+                this.size = size;
+                this.hue = hue;
+                this.active = true;
+            }
+
+            update() {
+                if (!this.active) return;
+
+                this.vy += config.gravity;
+                this.vx *= config.friction;
+                this.vy *= config.friction;
+
+                this.x += this.vx;
+                this.y += this.vy;
+
+                this.life--;
+
+                if (this.life <= 0 || this.x < -100 || this.x > width + 100 || this.y > height + 100) {
+                    this.active = false;
+                }
+            }
+
+            draw(ctx) {
+                if (!this.active) return;
+
+                const lifeRatio = this.life / this.maxLife;
+                const alpha = lifeRatio;
+                const currentHue = this.hue + (1 - lifeRatio) * 60;
+                const currentSize = this.size * lifeRatio;
+
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, currentSize, 0, Math.PI * 2);
+                ctx.fillStyle = `hsla(${currentHue}, 100%, 60%, ${alpha})`;
+                ctx.shadowColor = `hsla(${currentHue}, 100%, 60%, ${alpha * 0.8})`;
+                ctx.shadowBlur = 15;
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        function initPool() {
+            for (let i = 0; i < POOL_SIZE; i++) {
+                particlePool.push(new Particle());
+            }
+        }
+
+        function getParticle() {
+            for (let i = 0; i < particlePool.length; i++) {
+                if (!particlePool[i].active) {
+                    return particlePool[i];
+                }
+            }
+            const p = new Particle();
+            particlePool.push(p);
+            return p;
+        }
+
+        function emitExplode(x, y) {
+            const count = config.explode.count;
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = config.explode.minSpeed + Math.random() * (config.explode.maxSpeed - config.explode.minSpeed);
+                const vx = Math.cos(angle) * speed;
+                const vy = Math.sin(angle) * speed;
+                const life = config.minLife + Math.random() * (config.maxLife - config.minLife);
+                const size = config.minSize + Math.random() * (config.maxSize - config.minSize);
+                const hue = Math.random() * 360;
+
+                const p = getParticle();
+                p.reset(x, y, vx, vy, life, size, hue);
+                particles.push(p);
+            }
+        }
+
+        function emitFountain(x, y) {
+            const count = config.fountain.count;
+            for (let i = 0; i < count; i++) {
+                const angle = config.fountain.angle + (Math.random() - 0.5) * config.fountain.spread;
+                const speed = config.fountain.minSpeed + Math.random() * (config.fountain.maxSpeed - config.fountain.minSpeed);
+                const vx = Math.cos(angle) * speed;
+                const vy = Math.sin(angle) * speed;
+                const life = config.minLife + Math.random() * (config.maxLife - config.minLife);
+                const size = config.minSize + Math.random() * (config.maxSize - config.minSize);
+                const hue = 180 + Math.random() * 80;
+
+                const p = getParticle();
+                p.reset(x, y, vx, vy, life, size, hue);
+                particles.push(p);
+            }
+        }
+
+        function emitSpiral(x, y) {
+            const count = config.spiral.count;
+            for (let i = 0; i < count; i++) {
+                const angle = spiralAngle;
+                const speed = config.spiral.minSpeed + Math.random() * (config.spiral.maxSpeed - config.spiral.minSpeed);
+                const vx = Math.cos(angle) * speed;
+                const vy = Math.sin(angle) * speed;
+                const life = config.minLife + Math.random() * (config.maxLife - config.minLife);
+                const size = config.minSize + Math.random() * (config.maxSize - config.minSize);
+                const hue = (spiralAngle * 30) % 360;
+
+                const p = getParticle();
+                p.reset(x, y, vx, vy, life, size, hue);
+                particles.push(p);
+
+                spiralAngle += config.spiral.rotationSpeed;
+            }
+        }
+
+        function emit(x, y) {
+            switch (currentMode) {
+                case 'explode':
+                    emitExplode(x, y);
+                    break;
+                case 'fountain':
+                    emitFountain(x, y);
+                    break;
+                case 'spiral':
+                    emitSpiral(x, y);
+                    break;
+            }
+        }
+
+        function update(dt) {
+            fpsTimer += dt;
+            frameCount++;
+            if (fpsTimer >= 1000) {
+                fps = Math.round(frameCount * 1000 / fpsTimer);
+                frameCount = 0;
+                fpsTimer = 0;
+            }
+
+            if (isDragging) {
+                emit(mouseX, mouseY);
+            }
+
+            for (let i = 0; i < particles.length; i++) {
+                particles[i].update();
+                if (!particles[i].active) {
+                    const lastIdx = particles.length - 1;
+                    if (i !== lastIdx) {
+                        particles[i] = particles[lastIdx];
+                    }
+                    particles.pop();
+                    i--;
+                }
+            }
+        }
+
+        function draw() {
+            ctx.fillStyle = 'rgba(10, 10, 15, 0.2)';
+            ctx.fillRect(0, 0, width, height);
+
+            for (let i = 0; i < particles.length; i++) {
+                particles[i].draw(ctx);
+            }
+
+            particleCountEl.textContent = particles.length;
+            fpsEl.textContent = fps;
+        }
+
+        function loop(timestamp) {
+            const dt = timestamp - lastTime;
+            lastTime = timestamp;
+
+            update(dt);
+            draw();
+
+            requestAnimationFrame(loop);
+        }
+
+        function getMousePos(e) {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: e.clientX - rect.left,
+                y: e.clientY - rect.top
+            };
+        }
+
+        canvas.addEventListener('mousedown', function(e) {
+            const pos = getMousePos(e);
+            mouseX = pos.x;
+            mouseY = pos.y;
+            isDragging = true;
+            emit(mouseX, mouseY);
+        });
+
+        canvas.addEventListener('mousemove', function(e) {
+            const pos = getMousePos(e);
+            mouseX = pos.x;
+            mouseY = pos.y;
+        });
+
+        canvas.addEventListener('mouseup', function() {
+            isDragging = false;
+        });
+
+        canvas.addEventListener('mouseleave', function() {
+            isDragging = false;
+        });
+
+        canvas.addEventListener('touchstart', function(e) {
+            e.preventDefault();
+            const touch = e.touches[0];
+            const rect = canvas.getBoundingClientRect();
+            mouseX = touch.clientX - rect.left;
+            mouseY = touch.clientY - rect.top;
+            isDragging = true;
+            emit(mouseX, mouseY);
+        });
+
+        canvas.addEventListener('touchmove', function(e) {
+            e.preventDefault();
+            const touch = e.touches[0];
+            const rect = canvas.getBoundingClientRect();
+            mouseX = touch.clientX - rect.left;
+            mouseY = touch.clientY - rect.top;
+        });
+
+        canvas.addEventListener('touchend', function(e) {
+            e.preventDefault();
+            isDragging = false;
+        });
+
+        const modeButtons = document.querySelectorAll('.mode-btn');
+        modeButtons.forEach(btn => {
+            btn.addEventListener('click', function() {
+                modeButtons.forEach(b => b.classList.remove('active'));
+                this.classList.add('active');
+                currentMode = this.dataset.mode;
+                spiralAngle = 0;
+            });
+        });
+
+        window.addEventListener('resize', resize);
+
+        resize();
+        initPool();
+        requestAnimationFrame(loop);
+    })();
+    </script>
+</body>
+</html>
